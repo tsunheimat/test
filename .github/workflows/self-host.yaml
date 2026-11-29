@@ -1,4 +1,4 @@
-name: Runner Hardware & Performance Test
+name: Runner Hardware & Performance Test - sell host
 
 on:
   workflow_dispatch:
