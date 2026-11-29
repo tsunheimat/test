@@ -1,0 +1,91 @@
+name: Runner Hardware Info
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hardware-info:
+    name: Show runner hardware configuration
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Collect hardware information
+        shell: bash
+        run: |
+          {
+            echo "# Runner Hardware Information"
+            echo
+            echo "- **Hostname:** $(hostname)"
+            echo "- **Runner OS:** ${RUNNER_OS:-unknown}"
+            echo "- **Runner architecture:** ${RUNNER_ARCH:-unknown}"
+            echo "- **Kernel:** $(uname -srmo)"
+            echo
+
+            echo "## Operating System"
+            echo '```text'
+            if [ -r /etc/os-release ]; then
+              cat /etc/os-release
+            else
+              uname -a
+            fi
+            echo '```'
+            echo
+
+            echo "## CPU"
+            echo '```text'
+            if command -v lscpu >/dev/null 2>&1; then
+              lscpu
+            else
+              grep -E 'model name|processor|cpu cores|siblings' /proc/cpuinfo | sort -u || true
+            fi
+            echo '```'
+            echo
+
+            echo "## Memory"
+            echo '```text'
+            if command -v free >/dev/null 2>&1; then
+              free -h
+            else
+              cat /proc/meminfo
+            fi
+            echo '```'
+            echo
+
+            echo "## Disks and block devices"
+            echo '```text'
+            if command -v lsblk >/dev/null 2>&1; then
+              lsblk -o NAME,TYPE,SIZE,MODEL,ROTA,MOUNTPOINTS
+            else
+              df -hT
+            fi
+            echo
+            df -hT
+            echo '```'
+            echo
+
+            echo "## GPU"
+            echo '```text'
+            if command -v nvidia-smi >/dev/null 2>&1; then
+              nvidia-smi
+            elif command -v lspci >/dev/null 2>&1; then
+              lspci | grep -Ei 'vga|3d|display' || echo "No GPU detected by lspci."
+            else
+              echo "GPU inspection tools are not available on this runner."
+            fi
+            echo '```'
+            echo
+
+            echo "## Virtualization"
+            echo '```text'
+            if command -v systemd-detect-virt >/dev/null 2>&1; then
+              systemd-detect-virt || true
+            else
+              echo "systemd-detect-virt is not available."
+            fi
+            echo '```'
+          } | tee hardware-info.md
+
+          cat hardware-info.md >> "$GITHUB_STEP_SUMMARY"
