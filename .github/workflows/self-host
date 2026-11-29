@@ -1,0 +1,191 @@
+name: Runner Hardware & Performance Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hardware-and-benchmark:
+    name: Hardware inventory and benchmark
+    runs-on: [self-hosted, linux, homelab]
+    timeout-minutes: 10
+
+    steps:
+      - name: Collect hardware information
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            echo "# Runner Hardware Information"
+            echo
+            echo "- **Hostname:** $(hostname)"
+            echo "- **Runner OS:** ${RUNNER_OS:-unknown}"
+            echo "- **Runner architecture:** ${RUNNER_ARCH:-unknown}"
+            echo "- **Kernel:** $(uname -srmo)"
+            echo
+
+            echo "## Operating System"
+            echo '```text'
+            if [ -r /etc/os-release ]; then
+              cat /etc/os-release
+            else
+              uname -a
+            fi
+            echo '```'
+            echo
+
+            echo "## CPU"
+            echo '```text'
+            if command -v lscpu >/dev/null 2>&1; then
+              lscpu
+            else
+              grep -E 'model name|processor|cpu cores|siblings' /proc/cpuinfo | sort -u || true
+            fi
+            echo '```'
+            echo
+
+            echo "## Memory"
+            echo '```text'
+            if command -v free >/dev/null 2>&1; then
+              free -h
+            else
+              cat /proc/meminfo
+            fi
+            echo '```'
+            echo
+
+            echo "## Disks and block devices"
+            echo '```text'
+            if command -v lsblk >/dev/null 2>&1; then
+              lsblk -o NAME,TYPE,SIZE,MODEL,ROTA,MOUNTPOINTS
+            else
+              df -hT
+            fi
+            echo
+            df -hT
+            echo '```'
+            echo
+
+            echo "## GPU"
+            echo '```text'
+            if command -v nvidia-smi >/dev/null 2>&1; then
+              nvidia-smi
+            elif command -v lspci >/dev/null 2>&1; then
+              lspci | grep -Ei 'vga|3d|display' || echo "No GPU detected by lspci."
+            else
+              echo "GPU inspection tools are not available on this runner."
+            fi
+            echo '```'
+            echo
+
+            echo "## Virtualization"
+            echo '```text'
+            if command -v systemd-detect-virt >/dev/null 2>&1; then
+              systemd-detect-virt || true
+            else
+              echo "systemd-detect-virt is not available."
+            fi
+            echo '```'
+          } | tee hardware-info.md
+
+          cat hardware-info.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install benchmark tools
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sysbench fio
+          sysbench --version
+          fio --version
+
+      - name: Run CPU and memory benchmarks
+        shell: bash
+        run: |
+          set -o pipefail
+          CPU_THREADS="$(nproc)"
+
+          {
+            echo
+            echo "# Performance Benchmark"
+            echo
+            echo "- **CPU threads used:** ${CPU_THREADS}"
+            echo "- **Benchmark tools:** $(sysbench --version), $(fio --version)"
+            echo "- **Note:** Results are indicative; shared runner load can affect scores."
+            echo
+            echo "## CPU — single thread (15 seconds)"
+            echo '```text'
+          } | tee -a benchmark-results.md
+
+          sysbench cpu --threads=1 --time=15 --cpu-max-prime=20000 run \
+            | tee -a benchmark-results.md
+
+          {
+            echo '```'
+            echo
+            echo "## CPU — all available threads (20 seconds)"
+            echo '```text'
+          } | tee -a benchmark-results.md
+
+          sysbench cpu --threads="${CPU_THREADS}" --time=20 --cpu-max-prime=20000 run \
+            | tee -a benchmark-results.md
+
+          {
+            echo '```'
+            echo
+            echo "## Memory — write bandwidth (10 seconds)"
+            echo '```text'
+          } | tee -a benchmark-results.md
+
+          sysbench memory --threads="${CPU_THREADS}" --time=10 \
+            --memory-block-size=1M --memory-total-size=100G \
+            --memory-oper=write run | tee -a benchmark-results.md
+
+          echo '```' | tee -a benchmark-results.md
+          cat benchmark-results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run disk benchmarks
+        shell: bash
+        run: |
+          set -o pipefail
+          TEST_FILE="${RUNNER_TEMP}/fio-benchmark.bin"
+
+          {
+            echo
+            echo "## Disk — sequential write (10 seconds)"
+            echo '```text'
+          } | tee -a disk-results.md
+
+          fio --name=seq-write --filename="${TEST_FILE}" --size=512M \
+            --rw=write --bs=1M --direct=1 --iodepth=16 --numjobs=1 \
+            --time_based --runtime=10 --end_fsync=1 --group_reporting \
+            | tee -a disk-results.md
+
+          {
+            echo '```'
+            echo
+            echo "## Disk — sequential read (10 seconds)"
+            echo '```text'
+          } | tee -a disk-results.md
+
+          fio --name=seq-read --filename="${TEST_FILE}" --size=512M \
+            --rw=read --bs=1M --direct=1 --iodepth=16 --numjobs=1 \
+            --time_based --runtime=10 --group_reporting \
+            | tee -a disk-results.md
+
+          {
+            echo '```'
+            echo
+            echo "## Disk — random mixed I/O, 4K blocks (10 seconds)"
+            echo '```text'
+          } | tee -a disk-results.md
+
+          fio --name=rand-mix --filename="${TEST_FILE}" --size=512M \
+            --rw=randrw --rwmixread=70 --bs=4k --direct=1 --iodepth=32 \
+            --numjobs=1 --time_based --runtime=10 --group_reporting \
+            | tee -a disk-results.md
+
+          echo '```' | tee -a disk-results.md
+          rm -f "${TEST_FILE}"
+          cat disk-results.md >> "$GITHUB_STEP_SUMMARY"
